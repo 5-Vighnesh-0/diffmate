@@ -386,11 +386,6 @@ async def test_two_shas_for_one_pr_are_both_queued_and_reviewed_in_turn(stack, p
     assert await pool.keys("review:*") == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the rate limiter (app/core/ratelimit.py) calls Redis before the webhook and "
-    "gives 500; the webhook itself now answers 503 (tests/security/test_webhook.py)",
-)
 async def test_redis_down_at_webhook_time_is_not_a_500(app, client, monkeypatch):
     class DownRedis:
         async def set(self, *a, **k):

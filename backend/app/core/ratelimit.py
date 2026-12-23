@@ -1,5 +1,6 @@
 """Fixed-window rate limit per client IP and minute, counted in Redis (shared by all workers)."""
 
+import logging
 import time
 
 from fastapi import Depends, HTTPException, Request
@@ -7,6 +8,7 @@ from fastapi import Depends, HTTPException, Request
 from app.api.deps import get_redis
 from app.core.config import get_settings
 
+log = logging.getLogger(__name__)
 now = time.time  # replaced in tests to keep the window fixed
 
 
@@ -22,8 +24,14 @@ def rate_limit(bucket: str, per_minute: int):
     async def check(request: Request, redis=Depends(get_redis)) -> None:
         t = now()
         key = f"rl:{bucket}:{client_ip(request)}:{int(t // 60)}"
-        await redis.set(key, 0, nx=True, ex=120)  # TTL exists before the first increment
-        count = await redis.incr(key)
+        try:
+            await redis.set(key, 0, nx=True, ex=120)  # TTL exists before the first increment
+            count = await redis.incr(key)
+        except Exception as e:
+            # Fail closed: no unlimited requests while Redis is down. Only the error's type is
+            # logged; its text can hold the Redis URL with its password.
+            log.error("rate limit unavailable (%s): Redis error", type(e).__name__)
+            raise HTTPException(503, "Try again later") from None
         if count > per_minute:
             retry_after = str(int(60 - t % 60) + 1)
             raise HTTPException(429, "Too many requests", headers={"Retry-After": retry_after})
