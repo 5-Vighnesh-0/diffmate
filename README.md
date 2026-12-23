@@ -89,7 +89,7 @@ What the numbers taught: the first run found 27% of bugs because the AI sometime
 - It runs on Gemini's free tier, where Google may use what it receives to improve its products, so it reviews public repositories only. Pull requests in private repositories are ignored.
 - One free daily AI limit (about 20 to 40 reviews a day; reviews that find nothing at first take a second look) is shared by everyone using this deployment.
 - Each review must finish within the free host's 5-minute limit. A very large pull request may get a partial review, and the dashboard says it stopped early.
-- The hosted version gives the AI no ESLint hints for TypeScript (no Node.js on the free host); ruff hints for Python still run.
+- The hosted version gives the AI no ESLint hints for TypeScript (no Node.js on the free host); ruff hints for Python are expected to run (checked on the preview).
 
 ## Run it yourself
 
