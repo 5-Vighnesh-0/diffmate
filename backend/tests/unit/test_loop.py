@@ -239,3 +239,45 @@ async def test_daily_cap_counts_per_model_and_per_google_day():
 
     pacific_day = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
     assert list(redis.counts) == [f"llm:requests:gemini-3.8-flash:{pacific_day}"]
+
+
+def clocked_budget(seconds_left, timeout=45.0):
+    """A budget whose deadline is `seconds_left` away on a frozen fake clock."""
+    return Budget(deadline=1_000.0 + seconds_left, llm_timeout=timeout, clock=lambda: 1_000.0)
+
+
+async def test_no_deadline_keeps_todays_behaviour(tools):
+    llm = FakeLLM([("read_file", {"path": "a.py"}), ("submit_findings", {"findings": [GOOD]})])
+
+    result = await run_agent(llm, tools, "ctx", Budget(), cap())
+
+    assert result.stop_reason == "submitted"
+    assert llm.calls[0] != ["submit_findings"]  # every tool offered
+
+
+async def test_less_than_one_llm_timeout_left_stops_without_a_call(tools):
+    llm = FakeLLM([("read_file", {"path": "a.py"})])
+
+    result = await run_agent(llm, tools, "ctx", clocked_budget(44), cap())
+
+    assert llm.calls == []
+    assert result.stop_reason == "deadline"
+
+
+async def test_less_than_two_timeouts_left_makes_a_last_submit_only_call(tools):
+    llm = FakeLLM([("submit_findings", {"findings": [GOOD]})])
+
+    result = await run_agent(llm, tools, "ctx", clocked_budget(89), cap())
+
+    assert llm.calls == [["submit_findings"]]
+    assert result.stop_reason == "deadline"
+    assert [f.explanation for f in result.findings] == ["off by one"]
+
+
+async def test_two_timeouts_left_is_a_normal_step(tools):
+    llm = FakeLLM([("submit_findings", {"findings": []})])
+
+    result = await run_agent(llm, tools, "ctx", clocked_budget(90), cap())
+
+    assert llm.calls[0] != ["submit_findings"]
+    assert result.stop_reason == "submitted"

@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,7 @@ class FakeArq:
 
     def __init__(self):
         self.keys: dict[str, str] = {}
+        self.ttl: dict[str, int | None] = {}
         self.jobs: dict[str, tuple] = {}
         self.fail_enqueue = False
 
@@ -30,6 +32,7 @@ class FakeArq:
         if nx and key in self.keys:
             return None
         self.keys[key] = value
+        self.ttl[key] = ex
         return True
 
     async def delete(self, key):
@@ -301,3 +304,84 @@ async def test_a_reply_without_a_comment_id_is_a_bad_payload_not_a_queue_outage(
     r = await send(client, payload, event="pull_request_review_comment")
 
     assert r.status_code == 400
+
+
+# QUEUE_BACKEND=vercel: a Redis SET NX on the same key replaces arq's job-ID check (VM-3).
+
+
+@pytest.fixture
+def vercel(monkeypatch, arq):
+    from app.core.config import get_settings
+    from app.queue import jobs
+
+    sent = SimpleNamespace(messages=[], fail=False)
+
+    async def fake_send(topic, payload):
+        if sent.fail:
+            raise ConnectionError("queue down")
+        sent.messages.append((topic.name, payload))
+
+    monkeypatch.setattr(get_settings(), "queue_backend", "vercel")
+    monkeypatch.setattr(jobs, "send", fake_send)
+    return sent
+
+
+async def test_vercel_backend_publishes_one_review_message(client, arq, vercel):
+    r = await send(client)
+
+    assert r.status_code == 202
+    assert [(t, m.model_dump()) for t, m in vercel.messages] == [
+        (
+            "diffmate-jobs",
+            {"kind": "review", "repo": "o/r", "pr": 7, "sha": SHA, "installation_id": 42},
+        )
+    ]
+    assert arq.ttl[JOB_ID] == 3600
+    assert arq.jobs == {}  # nothing went to arq
+
+
+async def test_vercel_backend_reports_an_already_queued_commit_as_duplicate(client, arq, vercel):
+    await send(client, delivery="d-1")
+    r = await send(client, {**PR_OPENED, "action": "reopened"}, delivery="d-2")
+
+    assert (r.status_code, r.json()) == (200, {"status": "duplicate"})
+    assert len(vercel.messages) == 1
+
+
+async def test_vercel_publish_failure_gets_503_and_releases_both_keys(client, arq, vercel):
+    vercel.fail = True
+    failed = await send(client, delivery="d-5")
+
+    assert failed.status_code == 503
+    # neither the replay key nor the dedupe key is left behind
+    assert [k for k in arq.keys if k.startswith(("webhook:", "review:"))] == []
+    vercel.fail = False
+    assert (await send(client, delivery="d-5")).status_code == 202
+
+
+async def test_vercel_backend_publishes_a_reply_job_keyed_by_the_reply(client, arq, vercel):
+    r = await send(client, reply_payload(), event="pull_request_review_comment")
+
+    assert r.status_code == 202
+    [(topic, job)] = vercel.messages
+    assert job.model_dump() == {
+        "kind": "reply",
+        "repo": "o/r",
+        "pr": 7,
+        "installation_id": 42,
+        "root_id": 100,
+        "reply_id": 300,
+        "body": "this is fine",
+        "diff_hunk": "@@ -1 +1 @@",
+        "user_id": 5,
+    }
+    assert arq.ttl["reply:o/r:300"] == 24 * 3600
+
+
+async def test_vercel_reply_publish_failure_gets_503_and_releases_both_keys(client, arq, vercel):
+    vercel.fail = True
+
+    r = await send(client, reply_payload(), event="pull_request_review_comment")
+
+    assert r.status_code == 503
+    assert [k for k in arq.keys if k.startswith(("webhook:", "reply:"))] == []

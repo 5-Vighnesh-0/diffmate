@@ -15,6 +15,7 @@ dependencies = [
     "ruff",
     "alembic>=1.20.0",
     "google-genai>=2.28.0",
+    "vercel-queue[typed]>=0.11.6",
 ]
 
 [dependency-groups]
@@ -22,6 +23,13 @@ dev = ["pytest", "pytest-asyncio", "pip-audit"]
 
 [tool.uv]
 package = false
+
+# Vercel (ADR 0005): the API function, and the queue subscriber it builds into a private function.
+[tool.vercel]
+entrypoint = "app.main:app"
+
+[[tool.vercel.subscribers]]
+entrypoint = "app.queue.vercel_jobs"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

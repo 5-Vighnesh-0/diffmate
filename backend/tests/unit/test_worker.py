@@ -1,9 +1,17 @@
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
 import httpx
 import pytest
 from arq import Retry
 
+from app.agent.loop import AgentResult
+from app.agent.schemas import Finding
+from app.github.diff import PrFile, PullInfo
+from app.queue import worker
 from app.queue.jobs import enqueue_review, review_job_id
-from app.queue.worker import review_pr
+from app.queue.worker import JOB_TIMEOUT_SECONDS, STOPPED_EARLY, review_pr
 
 SHA = "a" * 40
 
@@ -96,3 +104,120 @@ async def test_startup_error_is_not_masked_by_shutdown():
     from app.queue.worker import shutdown
 
     await shutdown({})  # startup failed before creating the http client: must not raise
+
+
+def test_a_run_stuck_in_running_is_reclaimed_after_vercels_300_second_limit():
+    assert JOB_TIMEOUT_SECONDS == 300
+
+
+GOOD = Finding(
+    file="a.py", line=3, category="bug", severity="high", confidence=0.9, explanation="off by one"
+)
+INFO = PullInfo("t", "b", 1, False)
+
+
+class FakeSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+    async def scalar(self, query):
+        return 1  # the run's repo id
+
+
+@pytest.fixture
+def review(monkeypatch, tmp_path):
+    """_review with GitHub, the DB and the agent faked; run_agent plays back `results`."""
+    seen = SimpleNamespace(budgets=[], posted=[], saved=None, results=[])
+
+    async def run_agent(llm, tools, context, budget, cap):
+        seen.budgets.append(budget)
+        stop_reason, findings = seen.results.pop(0)
+        return AgentResult(findings, 0, [], budget, stop_reason, 1)
+
+    async def post_review(http, token, repo, pr, sha, findings):
+        seen.posted.append(findings)
+        return None
+
+    async def save_result(
+        db, run_id, status, model="", result=None, statuses=(), error=None, comment_ids=None
+    ):
+        seen.saved = (status, error)
+
+    async def files(*args):
+        return [PrFile("a.py", "modified", "", {3})]
+
+    async def nothing(*args):
+        return {}
+
+    async def no_hints(*args):
+        return []
+
+    async def checkout(*args):
+        return Path(tmp_path)
+
+    for name, fake in [
+        ("run_agent", run_agent),
+        ("post_review", post_review),
+        ("save_result", save_result),
+        ("get_pr_files", files),
+        ("stricter_categories", nothing),
+        ("run_linters", no_hints),
+        ("checkout", checkout),
+    ]:
+        monkeypatch.setattr(worker, name, fake)
+    settings = SimpleNamespace(
+        llm_model="m",
+        llm_daily_request_cap=100,
+        llm_requests_per_minute=0,
+        llm_timeout_seconds=45,
+        review_deadline_seconds=240,
+        agent_max_steps=8,
+        agent_max_tokens=60_000,
+        confidence_threshold=0.7,
+        strict_confidence_threshold=0.9,
+        comment_cap=5,
+    )
+    ctx = {"http": None, "settings": settings, "llm": object(), "db": FakeSession, "redis": None}
+
+    async def run(results, seconds_ago=0.0):
+        seen.results = list(results)
+        started = time.monotonic() - seconds_ago
+        await worker._review(ctx, "tok", 1, "o/r", 7, SHA, INFO, started)
+        return seen
+
+    return run
+
+
+async def test_each_agent_pass_gets_the_review_deadline_and_llm_timeout(review):
+    before = time.monotonic()
+    seen = await review([("submitted", [GOOD])])
+
+    budget = seen.budgets[0]
+    assert budget.llm_timeout == 45
+    assert before + 240 - 1 < budget.deadline <= time.monotonic() + 240
+
+
+async def test_a_deadline_stop_posts_its_findings_and_says_it_stopped_early(review):
+    seen = await review([("deadline", [GOOD])])
+
+    assert seen.posted == [[GOOD]]
+    assert seen.saved == ("done", STOPPED_EARLY["deadline"])
+    assert "time limit" in STOPPED_EARLY["deadline"]
+
+
+async def test_a_clean_first_pass_gets_a_second_look_when_time_allows(review):
+    seen = await review([("submitted", []), ("submitted", [])])
+
+    assert len(seen.budgets) == 2
+    assert seen.saved == ("done", None)
+
+
+async def test_the_second_look_is_skipped_near_the_deadline(review):
+    # 240 s deadline, started 160 s ago: 80 s left, less than two 45 s LLM timeouts.
+    seen = await review([("submitted", [])], seconds_ago=160)
+
+    assert len(seen.budgets) == 1
+    assert seen.saved == ("done", None)

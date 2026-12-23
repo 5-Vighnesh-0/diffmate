@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -12,6 +13,8 @@ class Settings(BaseSettings):
 
     database_url: str
     redis_url: str
+    # arq: Redis worker (laptop, Render). vercel: Vercel Queues (app/queue/vercel_jobs.py).
+    queue_backend: Literal["arq", "vercel"] = "arq"
     # Only the API needs it. Empty means every webhook is rejected (verify_signature refuses it).
     github_webhook_secret: SecretStr = SecretStr("")
     github_app_id: int | None = None
@@ -25,7 +28,9 @@ class Settings(BaseSettings):
     llm_daily_request_cap: int = 0
     llm_requests_per_minute: int = 4  # Gemini 3.8 Flash free tier allows 5 RPM
     llm_thinking_level: str = "low"  # minimal | low | high
-    llm_timeout_seconds: float = 90
+    llm_timeout_seconds: float = 45
+    # A review stops starting LLM calls after this; Vercel Hobby kills a function at 300 s.
+    review_deadline_seconds: float = 240
 
     agent_max_steps: int = 8
     agent_max_tokens: int = 60_000

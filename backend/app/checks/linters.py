@@ -15,7 +15,7 @@ from pathlib import Path
 RUFF = [sys.executable, "-m", "ruff"]
 RUFF_RULES = "F,E9,B,S"  # pyflakes, syntax errors, bugbear, bandit: bug and security signals
 ESLINT_DIR = Path(__file__).parent / "eslint"
-TIMEOUT_SECONDS = 60
+TIMEOUT_SECONDS = 20  # a review must finish inside Vercel's 300 s function limit
 
 
 @dataclass(frozen=True)

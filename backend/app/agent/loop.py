@@ -30,7 +30,7 @@ class AgentResult:
     invalid: int
     trace: list[TraceEntry]
     budget: Budget
-    stop_reason: str  # submitted|step_cap|token_cap|daily_cap|rate_limited|no_submission
+    stop_reason: str  # submitted|step_cap|token_cap|deadline|daily_cap|rate_limited|no_submission
     llm_requests: int = 0
 
 
@@ -95,8 +95,14 @@ async def run_agent(llm, tools: Tools, context: str, budget: Budget, cap: DailyC
             return done("token_cap")
         if not await cap.take():
             return done("daily_cap")
+        # Checked after take(), which may wait for the request spacing: never start a call that
+        # could run past the deadline, and when only one more fits, make it the answer.
+        left = budget.seconds_left()
+        if left < budget.llm_timeout:
+            return done("deadline")
+        near_deadline = left < 2 * budget.llm_timeout
 
-        last_step = budget.steps == budget.max_steps - 1
+        last_step = budget.steps == budget.max_steps - 1 or near_deadline
         offered = [SUBMIT_TOOL] if last_step else [*tools.declarations(), SUBMIT_TOOL]
         started = time.monotonic()
         try:
@@ -118,7 +124,7 @@ async def run_agent(llm, tools: Tools, context: str, budget: Budget, cap: DailyC
             s.trace.append(entry)
             if call.name == "submit_findings":
                 findings, invalid = parse_submission(call.arguments)
-                return done("submitted", findings, invalid)
+                return done("deadline" if near_deadline else "submitted", findings, invalid)
             if i >= MAX_CALLS_PER_STEP:
                 entry.summary = f"refused: too many calls in one step ({call.name})"[:500]
                 output = f"error: at most {MAX_CALLS_PER_STEP} tool calls per step"

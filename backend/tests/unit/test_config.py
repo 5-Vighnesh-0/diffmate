@@ -25,3 +25,23 @@ def test_app_key_comes_from_a_secret_setting_or_a_file(tmp_path):
 
     with pytest.raises(RuntimeError, match="GITHUB_APP_PRIVATE_KEY"):
         Settings(**base).github_app_key()
+
+
+def test_queue_backend_is_arq_unless_set_to_vercel():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    base = {"database_url": "x", "redis_url": "y"}
+    assert Settings(**base).queue_backend == "arq"
+    assert Settings(**base, queue_backend="vercel").queue_backend == "vercel"
+    with pytest.raises(ValidationError):
+        Settings(**base, queue_backend="sqs")
+
+
+def test_time_limits_fit_inside_vercels_300_second_function_limit():
+    from app.core.config import Settings
+
+    s = Settings(database_url="x", redis_url="y")
+    assert (s.review_deadline_seconds, s.llm_timeout_seconds) == (240, 45)
