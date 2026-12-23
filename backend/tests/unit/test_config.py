@@ -45,3 +45,40 @@ def test_time_limits_fit_inside_vercels_300_second_function_limit():
 
     s = Settings(database_url="x", redis_url="y")
     assert (s.review_deadline_seconds, s.llm_timeout_seconds) == (240, 45)
+
+
+def test_the_review_deadline_cannot_be_set_past_the_hard_stop():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    for bad in (
+        {"review_deadline_seconds": 241},
+        {"review_deadline_seconds": 0},
+        {"llm_timeout_seconds": 0},
+    ):
+        with pytest.raises(ValidationError):
+            Settings(database_url="x", redis_url="y", **bad)
+
+
+def test_on_vercel_the_queue_and_client_ip_header_must_be_vercels(monkeypatch):
+    import pytest
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    base = {"database_url": "x", "redis_url": "y"}
+    monkeypatch.setenv("VERCEL", "1")
+    with pytest.raises(ValidationError, match="CLIENT_IP_HEADER=x-real-ip"):
+        Settings(**base, queue_backend="vercel")  # header left at cf-connecting-ip: forgeable
+    with pytest.raises(ValidationError, match="QUEUE_BACKEND=vercel"):
+        Settings(**base, client_ip_header="x-real-ip")  # arq: no worker would run the jobs
+    assert Settings(**base, queue_backend="vercel", client_ip_header="X-Real-IP")
+
+    monkeypatch.delenv("VERCEL")
+    assert Settings(**base).queue_backend == "arq"  # laptop and Render are unaffected
+
+
+def test_a_shell_queue_backend_does_not_leak_into_tests():
+    assert get_settings().queue_backend == "arq"

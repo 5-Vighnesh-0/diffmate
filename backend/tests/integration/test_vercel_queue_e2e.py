@@ -308,7 +308,7 @@ async def test_third_failed_attempt_releases_the_key_and_stops(stack, pool):
     assert again.status_code == 202
 
 
-async def test_hard_stop_at_285_seconds_on_a_fake_clock(stack, pool, monkeypatch):
+async def test_hard_stop_on_a_fake_clock(stack, pool, monkeypatch):
     loop = asyncio.get_running_loop()
     real = loop.time
     jumped = [0.0]
@@ -335,7 +335,7 @@ async def test_hard_stop_at_285_seconds_on_a_fake_clock(stack, pool, monkeypatch
     await stack.advance(3600)
     await asyncio.sleep(0.3)
 
-    assert vercel_jobs.HARD_STOP_SECONDS == 285
+    assert vercel_jobs.HARD_STOP_SECONDS == 270
     assert len(cancelled) == 1
     assert stack.deliveries == [1]  # acked, not retried
     [run] = await runs(stack.sessionmaker)
@@ -387,7 +387,9 @@ async def test_two_shas_for_one_pr_are_both_queued_and_reviewed_in_turn(stack, p
 
 
 @pytest.mark.xfail(
-    strict=True, reason="BUG: Redis down at the replay-key SET gives 500, not 503 (also on arq)"
+    strict=True,
+    reason="BUG: the rate limiter (app/core/ratelimit.py) calls Redis before the webhook and "
+    "gives 500; the webhook itself now answers 503 (tests/security/test_webhook.py)",
 )
 async def test_redis_down_at_webhook_time_is_not_a_500(app, client, monkeypatch):
     class DownRedis:
@@ -425,9 +427,6 @@ async def test_a_malformed_message_never_reaches_review_pr(stack, monkeypatch):
     assert all(m.acknowledged for m in stack.messages())  # given up, not redelivered forever
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: non-Retry errors are redelivered on Vercel; the AI runs 3 times"
-)
 async def test_a_non_retryable_github_error_is_not_retried_and_spends_ai_quota_once(stack, pool):
     # VM-4: "Other failures are not retried (quota), as today". arq retries only on Retry, so a
     # 422 from GitHub ends the job after one AI pass. On Vercel the error is re-raised, the queue
@@ -442,8 +441,8 @@ async def test_a_non_retryable_github_error_is_not_retried_and_spends_ai_quota_o
         await stack.advance(120)
     await until(stack.settled)
 
-    assert stack.llm.calls == 1  # actual: 3
-    assert stack.deliveries == [1]  # actual: [1, 2, 3]
+    assert stack.llm.calls == 1
+    assert stack.deliveries == [1]
     [run] = await runs(stack.sessionmaker)
     assert (run.status, run.error) == ("failed", "HTTPStatusError")
     assert await pool.get(KEY) is None

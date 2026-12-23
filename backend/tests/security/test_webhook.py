@@ -330,13 +330,15 @@ async def test_vercel_backend_publishes_one_review_message(client, arq, vercel):
     r = await send(client)
 
     assert r.status_code == 202
-    assert [(t, m.model_dump()) for t, m in vercel.messages] == [
+    assert [(t, m.model_dump(exclude={"job_id"})) for t, m in vercel.messages] == [
         (
             "diffmate-jobs",
             {"kind": "review", "repo": "o/r", "pr": 7, "sha": SHA, "installation_id": 42},
         )
     ]
     assert arq.ttl[JOB_ID] == 3600
+    # The key holds the job's own id, so only that job releases it.
+    assert arq.keys[JOB_ID] == vercel.messages[0][1].job_id
     assert arq.jobs == {}  # nothing went to arq
 
 
@@ -385,3 +387,39 @@ async def test_vercel_reply_publish_failure_gets_503_and_releases_both_keys(clie
 
     assert r.status_code == 503
     assert [k for k in arq.keys if k.startswith(("webhook:", "reply:"))] == []
+
+
+async def test_vercel_backend_bad_signature_gets_401_and_publishes_nothing(client, arq, vercel):
+    r = await send(client, signature="sha256=" + "0" * 64)
+
+    assert r.status_code == 401
+    assert vercel.messages == []
+    assert not any(k.startswith("review:") for k in arq.keys)
+
+
+async def test_redis_down_at_the_replay_check_gets_503_not_500(client, arq):
+    original = arq.set
+
+    async def down_for_replay_keys(key, value, nx=False, ex=None):
+        if key.startswith("webhook:"):
+            raise ConnectionError("redis down")
+        return await original(key, value, nx=nx, ex=ex)  # the rate limiter's counter
+
+    arq.set = down_for_replay_keys
+
+    r = await send(client)
+
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "queue_unavailable")
+    assert arq.jobs == {}
+
+
+async def test_a_failed_release_after_a_queue_failure_still_gets_503(client, arq):
+    async def down(key):
+        raise ConnectionError("redis down")
+
+    arq.fail_enqueue = True
+    arq.delete = down
+
+    r = await send(client)
+
+    assert r.status_code == 503

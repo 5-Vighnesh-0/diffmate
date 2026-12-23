@@ -94,7 +94,13 @@ async def checkout(
         headers={"Authorization": f"Bearer {token}"},
         follow_redirects=True,  # GitHub redirects to codeload; httpx drops the auth header there
     ) as r:
-        r.raise_for_status()
+        try:
+            r.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            # The message holds the URL, and codeload's carries ?token=: keep it out of logs.
+            raise httpx.HTTPStatusError(
+                f"tarball download failed: HTTP {r.status_code}", request=e.request, response=r
+            ) from None
         with archive.open("wb") as out:
             async for chunk in r.aiter_bytes():
                 size += len(chunk)

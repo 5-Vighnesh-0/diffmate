@@ -421,11 +421,18 @@ async def startup(ctx) -> None:
 
 
 async def shutdown(ctx) -> None:
-    # startup may have failed before creating these; don't hide its error.
+    # startup may have failed before creating these; don't hide its error. Every close runs,
+    # even if another fails.
+    closes = []
     if http := ctx.get("http"):
-        await http.aclose()
+        closes.append(http.aclose())
+    if isinstance(llm := ctx.get("llm"), GeminiLLM):
+        closes.append(llm.client.aio.aclose())
     if engine := ctx.get("engine"):
-        await engine.dispose()
+        closes.append(engine.dispose())
+    for result in await asyncio.gather(*closes, return_exceptions=True):
+        if isinstance(result, BaseException):
+            log.warning("shutdown: a close failed (%s)", type(result).__name__)
 
 
 class WorkerSettings:

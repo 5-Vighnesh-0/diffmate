@@ -25,7 +25,6 @@ async def test_a_deadline_shorter_than_one_llm_timeout_makes_no_call(tools):  # 
     assert result.llm_requests == 0
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: cap.take() runs before the deadline check")
 async def test_a_deadline_stop_does_not_spend_the_daily_ai_cap(tools):  # noqa: F811
     # VM-5: "stop with deadline and no new call". The daily cap counts AI requests
     # (LLM_DAILY_REQUEST_CAP=200 on Vercel), so a request that is never made must not count.
@@ -82,6 +81,12 @@ REPLY = ReplyJob(
         {**REVIEW, "repo": "o/r\n"},
         {**REVIEW, "repo": "o r/x"},
         {**REVIEW, "pr": "7; drop"},
+        {**REVIEW, "pr": 0},
+        {**REVIEW, "installation_id": -1},
+        {**REVIEW, "job_id": "../x"},
+        {**REPLY, "root_id": 0},
+        {**REPLY, "reply_id": -5},
+        {**REPLY, "user_id": 0},
         {**REPLY, "diff_hunk": "x" * 4001},
         {**REPLY, "body": "x" * 2001},
         {**REPLY, "repo": "o"},

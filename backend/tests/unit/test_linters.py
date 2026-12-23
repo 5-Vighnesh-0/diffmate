@@ -80,3 +80,12 @@ async def test_a_hung_linter_is_cut_off_and_gives_no_hints(tmp_path, monkeypatch
     started = time.monotonic()
     assert await run_linters(tmp_path, ["a.py"]) == []
     assert time.monotonic() - started < 10
+
+
+def test_ruff_runs_as_its_own_binary_not_through_python_imports():
+    # The child gets an empty environment, so on Vercel (packages on PYTHONPATH, not in
+    # site-packages) "python -m ruff" could not import ruff; the binary path needs no import.
+    from pathlib import Path
+
+    assert Path(linters.RUFF[0]).name == "ruff"
+    assert Path(linters.RUFF[0]).is_file()

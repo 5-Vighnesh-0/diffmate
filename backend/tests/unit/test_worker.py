@@ -221,3 +221,28 @@ async def test_the_second_look_is_skipped_near_the_deadline(review):
 
     assert len(seen.budgets) == 1
     assert seen.saved == ("done", None)
+
+
+async def test_shutdown_closes_the_gemini_client_even_if_another_close_fails():
+    from app.agent.llm import GeminiLLM
+    from app.queue.worker import shutdown
+
+    closed = []
+    llm = GeminiLLM("fake-test-key", "m")
+
+    async def aclose():
+        closed.append("gemini")
+
+    llm.client.aio.aclose = aclose
+
+    class BrokenHttp:
+        async def aclose(self):
+            raise RuntimeError("already closed")
+
+    class Engine:
+        async def dispose(self):
+            closed.append("engine")
+
+    await shutdown({"http": BrokenHttp(), "llm": llm, "engine": Engine()})
+
+    assert sorted(closed) == ["engine", "gemini"]

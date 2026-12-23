@@ -93,14 +93,16 @@ async def run_agent(llm, tools: Tools, context: str, budget: Budget, cap: DailyC
         estimate = max(len(json.dumps(history)) // 3, budget.last_tokens_in) + MAX_OUTPUT_TOKENS
         if budget.tokens + estimate > budget.max_tokens:
             return done("token_cap")
+        # Never start a call that could run past the deadline. Checked before take() so a
+        # stop spends no daily quota, and again after it, since take() may wait for spacing.
+        if budget.seconds_left() < budget.llm_timeout:
+            return done("deadline")
         if not await cap.take():
             return done("daily_cap")
-        # Checked after take(), which may wait for the request spacing: never start a call that
-        # could run past the deadline, and when only one more fits, make it the answer.
         left = budget.seconds_left()
         if left < budget.llm_timeout:
             return done("deadline")
-        near_deadline = left < 2 * budget.llm_timeout
+        near_deadline = left < 2 * budget.llm_timeout  # only one more call fits: the answer
 
         last_step = budget.steps == budget.max_steps - 1 or near_deadline
         offered = [SUBMIT_TOOL] if last_step else [*tools.declarations(), SUBMIT_TOOL]

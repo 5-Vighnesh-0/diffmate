@@ -59,7 +59,12 @@ async def github_webhook(
     # so a captured body resent under a new delivery ID must still count as seen.
     # Checked only after the signature, so unsigned requests cannot fill this set.
     key = f"webhook:{request.headers['x-hub-signature-256']}"
-    if not await redis.set(key, "1", nx=True, ex=settings.delivery_ttl_seconds):
+    try:
+        seen = not await redis.set(key, "1", nx=True, ex=settings.delivery_ttl_seconds)
+    except Exception:
+        log.exception("replay check failed for delivery %s", delivery)
+        return error(503, "queue_unavailable", "Try again later")  # GitHub can redeliver
+    if seen:
         log.info("duplicate delivery %s ignored", delivery)
         return JSONResponse({"status": "duplicate"}, status_code=200)
 
@@ -94,9 +99,8 @@ async def github_webhook(
             redis, repo=repo, pr=pr, sha=sha, installation_id=installation_id
         )
     except Exception:
-        # Forget the delivery so GitHub's redelivery can succeed later.
-        await redis.delete(key)
         log.exception("enqueue failed for delivery %s", delivery)
+        await _forget(redis, key)
         return error(503, "queue_unavailable", "Try again later")
 
     if not queued:
@@ -104,6 +108,14 @@ async def github_webhook(
         return JSONResponse({"status": "duplicate"}, status_code=200)
     log.info("queued review %s#%s@%s (delivery %s)", repo, pr, sha[:7], delivery)
     return JSONResponse({"status": "queued"}, status_code=202)
+
+
+async def _forget(redis, key: str) -> None:
+    """Forget the delivery so GitHub's redelivery can succeed later (Redis may be what failed)."""
+    try:
+        await redis.delete(key)
+    except Exception:
+        log.warning("could not forget a delivery; its redelivery will count as a duplicate")
 
 
 async def _reply(payload: dict, redis, key: str, delivery: str) -> JSONResponse:
@@ -140,8 +152,8 @@ async def _reply(payload: dict, redis, key: str, delivery: str) -> JSONResponse:
             user_id=user_id,
         )
     except Exception:
-        await redis.delete(key)
         log.exception("enqueue failed for delivery %s", delivery)
+        await _forget(redis, key)
         return error(503, "queue_unavailable", "Try again later")
     log.info("queued reply answer %s#%s (delivery %s)", repo, pr, delivery)
     return JSONResponse({"status": "queued"}, status_code=202)
