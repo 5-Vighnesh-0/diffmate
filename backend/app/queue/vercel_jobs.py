@@ -18,7 +18,7 @@ from app.queue.worker import MAX_TRIES, answer_reply, review_pr, shutdown, start
 log = logging.getLogger(__name__)
 
 # Vercel Hobby kills a function at 300 s and bills a timed-out delivery for all of it. Counted
-# from the start of the delivery; the review deadline (240 s) plus posting ends before it.
+# from the start of the delivery; the review deadline (225 s) plus posting ends before it.
 HARD_STOP_SECONDS = 270
 # Deletes a review's dedupe key only while it holds this job's id: a newer job may own it.
 RELEASE_IF_OURS = (

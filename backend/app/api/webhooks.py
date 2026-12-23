@@ -89,6 +89,8 @@ async def github_webhook(
     # These go into GitHub API paths; reject anything that is not a plain owner/name and SHA.
     if not REPO_NAME.fullmatch(repo) or not COMMIT_SHA.fullmatch(sha):
         return error(400, "bad_payload", "Unexpected repository name or commit SHA")
+    if pr <= 0 or installation_id <= 0:  # the job refuses them; a 503 would make GitHub retry
+        return error(400, "bad_payload", "Unexpected pull request or installation id")
     # Public code only: the free AI tier may learn from what it reads. Missing flag = private.
     if payload["repository"].get("private") is not False:
         log.info("private repository %s ignored (delivery %s)", repo, delivery)
@@ -133,6 +135,9 @@ async def _reply(payload: dict, redis, key: str, delivery: str) -> JSONResponse:
         installation_id = int(payload["installation"]["id"])
     except (KeyError, TypeError, ValueError):
         return error(400, "bad_payload", "Missing review comment fields")
+    ids = [reply_id, user_id, pr, author_id, installation_id]
+    if min(ids) <= 0 or (isinstance(root_id, int) and root_id <= 0):
+        return error(400, "bad_payload", "Unexpected id")
     if not REPO_NAME.fullmatch(repo) or payload["repository"].get("private") is not False:
         return ignored
     if not isinstance(root_id, int) or user.get("type") == "Bot":

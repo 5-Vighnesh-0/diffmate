@@ -173,7 +173,7 @@ def review(monkeypatch, tmp_path):
         llm_daily_request_cap=100,
         llm_requests_per_minute=0,
         llm_timeout_seconds=45,
-        review_deadline_seconds=240,
+        review_deadline_seconds=225,
         agent_max_steps=8,
         agent_max_tokens=60_000,
         confidence_threshold=0.7,
@@ -197,7 +197,7 @@ async def test_each_agent_pass_gets_the_review_deadline_and_llm_timeout(review):
 
     budget = seen.budgets[0]
     assert budget.llm_timeout == 45
-    assert before + 240 - 1 < budget.deadline <= time.monotonic() + 240
+    assert before + 225 - 1 < budget.deadline <= time.monotonic() + 225
 
 
 async def test_a_deadline_stop_posts_its_findings_and_says_it_stopped_early(review):
@@ -216,8 +216,8 @@ async def test_a_clean_first_pass_gets_a_second_look_when_time_allows(review):
 
 
 async def test_the_second_look_is_skipped_near_the_deadline(review):
-    # 240 s deadline, started 160 s ago: 80 s left, less than two 45 s LLM timeouts.
-    seen = await review([("submitted", [])], seconds_ago=160)
+    # 225 s deadline, started 145 s ago: 80 s left, less than two 45 s LLM timeouts.
+    seen = await review([("submitted", [])], seconds_ago=145)
 
     assert len(seen.budgets) == 1
     assert seen.saved == ("done", None)

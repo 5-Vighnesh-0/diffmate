@@ -142,7 +142,7 @@ def ctx(sessionmaker, llm, reviews, cap=100, private=False, replies=None, edits=
         llm_daily_request_cap=cap,
         llm_requests_per_minute=0,
         llm_timeout_seconds=45,
-        review_deadline_seconds=240,
+        review_deadline_seconds=225,
         agent_max_steps=8,
         agent_max_tokens=60_000,
         confidence_threshold=0.7,

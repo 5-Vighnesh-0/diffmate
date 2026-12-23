@@ -44,7 +44,7 @@ def test_time_limits_fit_inside_vercels_300_second_function_limit():
     from app.core.config import Settings
 
     s = Settings(database_url="x", redis_url="y")
-    assert (s.review_deadline_seconds, s.llm_timeout_seconds) == (240, 45)
+    assert (s.review_deadline_seconds, s.llm_timeout_seconds) == (225, 45)
 
 
 def test_the_review_deadline_cannot_be_set_past_the_hard_stop():
@@ -54,7 +54,7 @@ def test_the_review_deadline_cannot_be_set_past_the_hard_stop():
     from app.core.config import Settings
 
     for bad in (
-        {"review_deadline_seconds": 241},
+        {"review_deadline_seconds": 226},
         {"review_deadline_seconds": 0},
         {"llm_timeout_seconds": 0},
     ):

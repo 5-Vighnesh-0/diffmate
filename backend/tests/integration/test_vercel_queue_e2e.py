@@ -99,7 +99,7 @@ async def stack(app, client, sessionmaker, pool, monkeypatch):
             llm_daily_request_cap=100,
             llm_requests_per_minute=0,
             llm_timeout_seconds=45,
-            review_deadline_seconds=240,
+            review_deadline_seconds=225,
             agent_max_steps=8,
             agent_max_tokens=60_000,
             confidence_threshold=0.7,
@@ -351,13 +351,13 @@ async def test_deadline_posts_partial_findings_labelled_stopped_early(stack, mon
 
     class SlowLLM(FakeLLM):
         async def step(self, *args):
-            clock.now += 80  # each call takes 80 s of the 240 s budget
+            clock.now += 80  # each call takes 80 s of the 225 s budget
             return await super().step(*args)
 
     stack.llm = SlowLLM(
         [
             ("read_file", {"path": "calc.py"}),  # ends at 80 s
-            ("read_file", {"path": "calc.py"}),  # ends at 160 s; 80 s left < 2 x 45
+            ("read_file", {"path": "calc.py"}),  # ends at 160 s; 65 s left < 2 x 45
             ("submit_findings", {"findings": [finding(2, 0.9)]}),  # forced last call
         ]
     )

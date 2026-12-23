@@ -27,7 +27,7 @@ async def test_the_hard_stop_counts_from_the_start_of_the_delivery(stack, pool, 
     real = loop.time
     jumped = [0.0]
     monkeypatch.setattr(loop, "time", lambda: real() + jumped[0])
-    stack.settings.review_deadline_seconds = 240
+    stack.settings.review_deadline_seconds = 225
     first_startup = vercel_jobs.startup
 
     async def slow_startup(ctx):
@@ -154,17 +154,16 @@ def test_vercel_settings_refuse_a_wrong_header_or_queue_from_the_environment(mon
 
 
 def test_the_review_deadline_env_is_bounded(monkeypatch):
-    for bad in ["0", "-5", "241"]:
+    for bad in ["0", "-5", "226"]:
         monkeypatch.setenv("REVIEW_DEADLINE_SECONDS", bad)
         with pytest.raises(ValidationError):
             Settings(database_url="x", redis_url="y")
-    monkeypatch.setenv("REVIEW_DEADLINE_SECONDS", "240")
+    monkeypatch.setenv("REVIEW_DEADLINE_SECONDS", "225")
     monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "0")
     with pytest.raises(ValidationError):
         Settings(database_url="x", redis_url="y")
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: a non-positive id is a 503 (retry), not a 400")
 @pytest.mark.parametrize(
     "change",
     [{"number": 0}, {"number": -7}, {"installation": {"id": 0}}],

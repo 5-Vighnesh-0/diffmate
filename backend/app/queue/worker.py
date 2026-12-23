@@ -59,8 +59,8 @@ STOPPED_EARLY = {
     "deadline": "Stopped early: DiffMate reached its time limit, so this review may be incomplete.",
 }
 RETRYABLE_RUN_STATUSES = ("failed", "paused_daily_cap")
-# Vercel Hobby's function limit. The review deadline (240 s) and the subscriber's hard stop
-# (285 s, vercel_jobs.py) end a job before it.
+# Vercel Hobby's function limit. The review deadline (225 s) and the subscriber's hard stop
+# (270 s, vercel_jobs.py) end a job before it.
 JOB_TIMEOUT_SECONDS = 300
 
 

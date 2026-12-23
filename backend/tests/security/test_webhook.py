@@ -423,3 +423,22 @@ async def test_a_failed_release_after_a_queue_failure_still_gets_503(client, arq
     r = await send(client)
 
     assert r.status_code == 503
+
+
+@pytest.mark.parametrize("change", [{"number": 0}, {"number": -7}, {"installation": {"id": 0}}])
+async def test_a_non_positive_pr_or_installation_id_is_a_bad_payload(client, arq, vercel, change):
+    r = await send(client, {**PR_OPENED, **change})
+
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "bad_payload")
+    assert vercel.messages == [] and arq.jobs == {}
+
+
+@pytest.mark.parametrize("field, value", [("id", 0), ("in_reply_to_id", -1), ("user", {"id": 0})])
+async def test_a_non_positive_reply_id_is_a_bad_payload(client, arq, vercel, field, value):
+    payload = reply_payload()
+    payload["comment"][field] = value
+
+    r = await send(client, payload, event="pull_request_review_comment")
+
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "bad_payload")
+    assert vercel.messages == []

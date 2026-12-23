@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(45, gt=0)
     # A review stops starting LLM calls after this. Capped so posting still ends before the
     # subscriber's hard stop (app/queue/vercel_jobs.py) and Vercel's 300 s limit.
-    review_deadline_seconds: float = Field(240, gt=0, le=240)
+    review_deadline_seconds: float = Field(225, gt=0, le=225)
 
     agent_max_steps: int = 8
     agent_max_tokens: int = 60_000
