@@ -59,7 +59,12 @@ async def github_webhook(
     # so a captured body resent under a new delivery ID must still count as seen.
     # Checked only after the signature, so unsigned requests cannot fill this set.
     key = f"webhook:{request.headers['x-hub-signature-256']}"
-    if not await redis.set(key, "1", nx=True, ex=settings.delivery_ttl_seconds):
+    try:
+        seen = not await redis.set(key, "1", nx=True, ex=settings.delivery_ttl_seconds)
+    except Exception:
+        log.exception("replay check failed for delivery %s", delivery)
+        return error(503, "queue_unavailable", "Try again later")  # GitHub can redeliver
+    if seen:
         log.info("duplicate delivery %s ignored", delivery)
         return JSONResponse({"status": "duplicate"}, status_code=200)
 
@@ -84,6 +89,8 @@ async def github_webhook(
     # These go into GitHub API paths; reject anything that is not a plain owner/name and SHA.
     if not REPO_NAME.fullmatch(repo) or not COMMIT_SHA.fullmatch(sha):
         return error(400, "bad_payload", "Unexpected repository name or commit SHA")
+    if pr <= 0 or installation_id <= 0:  # the job refuses them; a 503 would make GitHub retry
+        return error(400, "bad_payload", "Unexpected pull request or installation id")
     # Public code only: the free AI tier may learn from what it reads. Missing flag = private.
     if payload["repository"].get("private") is not False:
         log.info("private repository %s ignored (delivery %s)", repo, delivery)
@@ -94,9 +101,8 @@ async def github_webhook(
             redis, repo=repo, pr=pr, sha=sha, installation_id=installation_id
         )
     except Exception:
-        # Forget the delivery so GitHub's redelivery can succeed later.
-        await redis.delete(key)
         log.exception("enqueue failed for delivery %s", delivery)
+        await _forget(redis, key)
         return error(503, "queue_unavailable", "Try again later")
 
     if not queued:
@@ -104,6 +110,14 @@ async def github_webhook(
         return JSONResponse({"status": "duplicate"}, status_code=200)
     log.info("queued review %s#%s@%s (delivery %s)", repo, pr, sha[:7], delivery)
     return JSONResponse({"status": "queued"}, status_code=202)
+
+
+async def _forget(redis, key: str) -> None:
+    """Forget the delivery so GitHub's redelivery can succeed later (Redis may be what failed)."""
+    try:
+        await redis.delete(key)
+    except Exception:
+        log.warning("could not forget a delivery; its redelivery will count as a duplicate")
 
 
 async def _reply(payload: dict, redis, key: str, delivery: str) -> JSONResponse:
@@ -121,6 +135,9 @@ async def _reply(payload: dict, redis, key: str, delivery: str) -> JSONResponse:
         installation_id = int(payload["installation"]["id"])
     except (KeyError, TypeError, ValueError):
         return error(400, "bad_payload", "Missing review comment fields")
+    ids = [reply_id, user_id, pr, author_id, installation_id]
+    if min(ids) <= 0 or (isinstance(root_id, int) and root_id <= 0):
+        return error(400, "bad_payload", "Unexpected id")
     if not REPO_NAME.fullmatch(repo) or payload["repository"].get("private") is not False:
         return ignored
     if not isinstance(root_id, int) or user.get("type") == "Bot":
@@ -140,8 +157,8 @@ async def _reply(payload: dict, redis, key: str, delivery: str) -> JSONResponse:
             user_id=user_id,
         )
     except Exception:
-        await redis.delete(key)
         log.exception("enqueue failed for delivery %s", delivery)
+        await _forget(redis, key)
         return error(503, "queue_unavailable", "Try again later")
     log.info("queued reply answer %s#%s (delivery %s)", repo, pr, delivery)
     return JSONResponse({"status": "queued"}, status_code=202)

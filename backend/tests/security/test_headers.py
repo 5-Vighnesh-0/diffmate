@@ -67,3 +67,22 @@ import pytest  # noqa: E402
 def fixed_minute(monkeypatch):
     # Keep all requests in one rate-limit window, however long the test takes.
     monkeypatch.setattr("app.core.ratelimit.now", lambda: 1_000_020.0)
+
+
+async def test_redis_down_in_the_rate_limiter_fails_closed_with_503(app, client, caplog):
+    from app.api.deps import get_redis
+
+    class DownRedis:
+        async def set(self, *args, **kwargs):
+            raise ConnectionError("redis://user:SECRET@host down")
+
+        async def incr(self, *args, **kwargs):
+            raise ConnectionError("redis down")
+
+    app.dependency_overrides[get_redis] = lambda: DownRedis()
+
+    r = await client.get("/health")
+
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "service_unavailable")
+    assert "rate limit unavailable" in caplog.text
+    assert "SECRET" not in caplog.text  # the error text can hold the Redis URL

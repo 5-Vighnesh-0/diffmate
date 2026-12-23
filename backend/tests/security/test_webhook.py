@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,7 @@ class FakeArq:
 
     def __init__(self):
         self.keys: dict[str, str] = {}
+        self.ttl: dict[str, int | None] = {}
         self.jobs: dict[str, tuple] = {}
         self.fail_enqueue = False
 
@@ -30,6 +32,7 @@ class FakeArq:
         if nx and key in self.keys:
             return None
         self.keys[key] = value
+        self.ttl[key] = ex
         return True
 
     async def delete(self, key):
@@ -301,3 +304,141 @@ async def test_a_reply_without_a_comment_id_is_a_bad_payload_not_a_queue_outage(
     r = await send(client, payload, event="pull_request_review_comment")
 
     assert r.status_code == 400
+
+
+# QUEUE_BACKEND=vercel: a Redis SET NX on the same key replaces arq's job-ID check (VM-3).
+
+
+@pytest.fixture
+def vercel(monkeypatch, arq):
+    from app.core.config import get_settings
+    from app.queue import jobs
+
+    sent = SimpleNamespace(messages=[], fail=False)
+
+    async def fake_send(topic, payload):
+        if sent.fail:
+            raise ConnectionError("queue down")
+        sent.messages.append((topic.name, payload))
+
+    monkeypatch.setattr(get_settings(), "queue_backend", "vercel")
+    monkeypatch.setattr(jobs, "send", fake_send)
+    return sent
+
+
+async def test_vercel_backend_publishes_one_review_message(client, arq, vercel):
+    r = await send(client)
+
+    assert r.status_code == 202
+    assert [(t, m.model_dump(exclude={"job_id"})) for t, m in vercel.messages] == [
+        (
+            "diffmate-jobs",
+            {"kind": "review", "repo": "o/r", "pr": 7, "sha": SHA, "installation_id": 42},
+        )
+    ]
+    assert arq.ttl[JOB_ID] == 3600
+    # The key holds the job's own id, so only that job releases it.
+    assert arq.keys[JOB_ID] == vercel.messages[0][1].job_id
+    assert arq.jobs == {}  # nothing went to arq
+
+
+async def test_vercel_backend_reports_an_already_queued_commit_as_duplicate(client, arq, vercel):
+    await send(client, delivery="d-1")
+    r = await send(client, {**PR_OPENED, "action": "reopened"}, delivery="d-2")
+
+    assert (r.status_code, r.json()) == (200, {"status": "duplicate"})
+    assert len(vercel.messages) == 1
+
+
+async def test_vercel_publish_failure_gets_503_and_releases_both_keys(client, arq, vercel):
+    vercel.fail = True
+    failed = await send(client, delivery="d-5")
+
+    assert failed.status_code == 503
+    # neither the replay key nor the dedupe key is left behind
+    assert [k for k in arq.keys if k.startswith(("webhook:", "review:"))] == []
+    vercel.fail = False
+    assert (await send(client, delivery="d-5")).status_code == 202
+
+
+async def test_vercel_backend_publishes_a_reply_job_keyed_by_the_reply(client, arq, vercel):
+    r = await send(client, reply_payload(), event="pull_request_review_comment")
+
+    assert r.status_code == 202
+    [(topic, job)] = vercel.messages
+    assert job.model_dump() == {
+        "kind": "reply",
+        "repo": "o/r",
+        "pr": 7,
+        "installation_id": 42,
+        "root_id": 100,
+        "reply_id": 300,
+        "body": "this is fine",
+        "diff_hunk": "@@ -1 +1 @@",
+        "user_id": 5,
+    }
+    assert arq.ttl["reply:o/r:300"] == 24 * 3600
+
+
+async def test_vercel_reply_publish_failure_gets_503_and_releases_both_keys(client, arq, vercel):
+    vercel.fail = True
+
+    r = await send(client, reply_payload(), event="pull_request_review_comment")
+
+    assert r.status_code == 503
+    assert [k for k in arq.keys if k.startswith(("webhook:", "reply:"))] == []
+
+
+async def test_vercel_backend_bad_signature_gets_401_and_publishes_nothing(client, arq, vercel):
+    r = await send(client, signature="sha256=" + "0" * 64)
+
+    assert r.status_code == 401
+    assert vercel.messages == []
+    assert not any(k.startswith("review:") for k in arq.keys)
+
+
+async def test_redis_down_at_the_replay_check_gets_503_not_500(client, arq):
+    original = arq.set
+
+    async def down_for_replay_keys(key, value, nx=False, ex=None):
+        if key.startswith("webhook:"):
+            raise ConnectionError("redis down")
+        return await original(key, value, nx=nx, ex=ex)  # the rate limiter's counter
+
+    arq.set = down_for_replay_keys
+
+    r = await send(client)
+
+    assert (r.status_code, r.json()["error"]["code"]) == (503, "queue_unavailable")
+    assert arq.jobs == {}
+
+
+async def test_a_failed_release_after_a_queue_failure_still_gets_503(client, arq):
+    async def down(key):
+        raise ConnectionError("redis down")
+
+    arq.fail_enqueue = True
+    arq.delete = down
+
+    r = await send(client)
+
+    assert r.status_code == 503
+
+
+@pytest.mark.parametrize("change", [{"number": 0}, {"number": -7}, {"installation": {"id": 0}}])
+async def test_a_non_positive_pr_or_installation_id_is_a_bad_payload(client, arq, vercel, change):
+    r = await send(client, {**PR_OPENED, **change})
+
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "bad_payload")
+    assert vercel.messages == [] and arq.jobs == {}
+
+
+@pytest.mark.parametrize("field, value", [("id", 0), ("in_reply_to_id", -1), ("user", {"id": 0})])
+async def test_a_non_positive_reply_id_is_a_bad_payload(client, arq, vercel, field, value):
+    payload = reply_payload()
+    payload["comment"][field] = value
+
+    r = await send(client, payload, event="pull_request_review_comment")
+
+    assert (r.status_code, r.json()["error"]["code"]) == (400, "bad_payload")
+    assert vercel.messages == []

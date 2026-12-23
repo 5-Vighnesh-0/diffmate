@@ -1,5 +1,11 @@
 import os
 
+from app.core.config import Settings
+
+# The shell may hold real settings (e.g. QUEUE_BACKEND=vercel, VERCEL=1): tests start from none.
+for name in [*Settings.model_fields, "vercel"]:
+    os.environ.pop(name.upper(), None)
+
 # Fake, test-only values; set before the app reads settings. Never real secrets.
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost:5432/test"
 os.environ["REDIS_URL"] = "redis://localhost:6379/15"
@@ -7,8 +13,6 @@ os.environ["GITHUB_WEBHOOK_SECRET"] = "test-webhook-secret"
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
-
-from app.core.config import Settings  # noqa: E402
 
 # Never let tests read the real ../.env (it holds real secrets).
 Settings.model_config["env_file"] = None

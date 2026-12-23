@@ -66,3 +66,26 @@ async def test_a_symlink_loop_gives_no_hints_instead_of_crashing(tmp_path):
     (tmp_path / "b.py").symlink_to(tmp_path / "a.py")
 
     assert await run_linters(tmp_path, ["a.py"]) == []
+
+
+async def test_a_hung_linter_is_cut_off_and_gives_no_hints(tmp_path, monkeypatch):
+    import sys
+    import time
+
+    assert linters.TIMEOUT_SECONDS == 20  # keeps a review inside Vercel's 300 s limit
+    (tmp_path / "a.py").write_text("import os\n")
+    monkeypatch.setattr(linters, "RUFF", [sys.executable, "-c", "import time; time.sleep(30)"])
+    monkeypatch.setattr(linters, "TIMEOUT_SECONDS", 0.5)
+
+    started = time.monotonic()
+    assert await run_linters(tmp_path, ["a.py"]) == []
+    assert time.monotonic() - started < 10
+
+
+def test_ruff_runs_as_its_own_binary_not_through_python_imports():
+    # The child gets an empty environment, so on Vercel (packages on PYTHONPATH, not in
+    # site-packages) "python -m ruff" could not import ruff; the binary path needs no import.
+    from pathlib import Path
+
+    assert Path(linters.RUFF[0]).name == "ruff"
+    assert Path(linters.RUFF[0]).is_file()

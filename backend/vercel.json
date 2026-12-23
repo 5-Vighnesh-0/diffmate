@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "cd ../frontend && npx -y pnpm@10.34.5 install --frozen-lockfile && VITE_API_URL= npx -y pnpm@10.34.5 build && cp -rT dist ../backend/frontend-dist && cp src/lib/demo.json ../backend/demo.json",
+  "regions": ["pdx1"],
+  "functions": {
+    "app/main.py": {
+      "maxDuration": 300,
+      "includeFiles": "{frontend-dist/**,demo.json}",
+      "excludeFiles": "{tests/**,alembic/**,alembic.ini,.venv/**,app/checks/eslint/node_modules/**}"
+    }
+  }
+}

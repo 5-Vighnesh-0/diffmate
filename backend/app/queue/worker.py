@@ -56,9 +56,12 @@ STOPPED_EARLY = {
     "this review may be incomplete.",
     "no_submission": "Stopped early: the AI stopped without giving its answer, so this review "
     "may be incomplete.",
+    "deadline": "Stopped early: DiffMate reached its time limit, so this review may be incomplete.",
 }
 RETRYABLE_RUN_STATUSES = ("failed", "paused_daily_cap")
-JOB_TIMEOUT_SECONDS = 900  # worst case 8 steps x 90 s LLM timeout = 720 s
+# Vercel Hobby's function limit. The review deadline (225 s) and the subscriber's hard stop
+# (270 s, vercel_jobs.py) end a job before it.
+JOB_TIMEOUT_SECONDS = 300
 
 
 def _retryable(error: Exception) -> bool:
@@ -181,7 +184,9 @@ async def save_result(
         await s.execute(update(Run).where(Run.id == run_id).values(**values))
 
 
-async def _review(ctx, token: str, run_id: int, repo: str, pr: int, sha: str, info: PullInfo):
+async def _review(
+    ctx, token: str, run_id: int, repo: str, pr: int, sha: str, info: PullInfo, started: float
+):
     http, settings, llm = ctx["http"], ctx["settings"], ctx["llm"]
     if llm is None:
         raise RuntimeError("LLM is not configured")
@@ -209,14 +214,19 @@ async def _review(ctx, token: str, run_id: int, repo: str, pr: int, sha: str, in
             settings.strict_confidence_threshold,
         )
 
-    started = time.monotonic()
     cap = DailyCap(
         ctx["redis"],
         settings.llm_daily_request_cap,
         settings.llm_requests_per_minute,
         model=settings.llm_model,
     )
-    budget = lambda: Budget(settings.agent_max_steps, settings.agent_max_tokens)  # noqa: E731
+    deadline = started + settings.review_deadline_seconds
+    budget = lambda: Budget(  # noqa: E731
+        settings.agent_max_steps,
+        settings.agent_max_tokens,
+        deadline=deadline,
+        llm_timeout=settings.llm_timeout_seconds,
+    )
     # The checkout lives only for this run; the folder is deleted on exit (no code is stored).
     with tempfile.TemporaryDirectory(prefix="diffmate-") as tmp:
         root = await checkout(http, token, repo, sha, Path(tmp))
@@ -226,7 +236,12 @@ async def _review(ctx, token: str, run_id: int, repo: str, pr: int, sha: str, in
         statuses = filtered(result)
         # A first pass that finished and posted nothing gets one focused second look: on the
         # benchmark's tuning set this raised recall from 55% to 68% with no false alarms.
-        if result.stop_reason == "submitted" and not any(s == "posted" for _, s in statuses):
+        # Skipped when its first step would already be the forced last call.
+        if (
+            result.stop_reason == "submitted"
+            and not any(s == "posted" for _, s in statuses)
+            and result.budget.seconds_left() >= 2 * settings.llm_timeout_seconds
+        ):
             second = await run_agent(
                 llm, Tools(root, files), f"{context}\n\n{LOOK_AGAIN}", budget(), cap
             )
@@ -270,6 +285,7 @@ async def _review(ctx, token: str, run_id: int, repo: str, pr: int, sha: str, in
 
 
 async def review_pr(ctx, repo: str, pr: int, sha: str, installation_id: int) -> None:
+    started = time.monotonic()  # the review deadline counts from here
     http = ctx["http"]
     run_id = None
     try:
@@ -285,7 +301,7 @@ async def review_pr(ctx, repo: str, pr: int, sha: str, installation_id: int) -> 
         if run_id is None:
             log.info("review %s#%s@%s already done, skipping", repo, pr, sha[:7])
             return
-        await _review(ctx, token, run_id, repo, pr, sha, info)
+        await _review(ctx, token, run_id, repo, pr, sha, info, started)
     except (httpx.TransportError, httpx.HTTPStatusError) as e:
         if run_id is not None:
             await save_result(ctx["db"], run_id, "failed", error=type(e).__name__)
@@ -295,7 +311,8 @@ async def review_pr(ctx, repo: str, pr: int, sha: str, installation_id: int) -> 
             raise Retry(defer=5 * 2 ** ctx["job_try"]) from e
         raise
     except asyncio.CancelledError:
-        # arq cancels a job at job_timeout; record it so the commit is not stuck in "running".
+        # arq's job_timeout or the Vercel hard stop cancels the job; record it so the commit is
+        # not stuck in "running".
         if run_id is not None:
             await asyncio.shield(save_result(ctx["db"], run_id, "failed", error="Cancelled"))
         raise
@@ -404,11 +421,18 @@ async def startup(ctx) -> None:
 
 
 async def shutdown(ctx) -> None:
-    # startup may have failed before creating these; don't hide its error.
+    # startup may have failed before creating these; don't hide its error. Every close runs,
+    # even if another fails.
+    closes = []
     if http := ctx.get("http"):
-        await http.aclose()
+        closes.append(http.aclose())
+    if isinstance(llm := ctx.get("llm"), GeminiLLM):
+        closes.append(llm.client.aio.aclose())
     if engine := ctx.get("engine"):
-        await engine.dispose()
+        closes.append(engine.dispose())
+    for result in await asyncio.gather(*closes, return_exceptions=True):
+        if isinstance(result, BaseException):
+            log.warning("shutdown: a close failed (%s)", type(result).__name__)
 
 
 class WorkerSettings:

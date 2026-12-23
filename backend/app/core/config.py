@@ -1,7 +1,9 @@
+import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +14,8 @@ class Settings(BaseSettings):
 
     database_url: str
     redis_url: str
+    # arq: Redis worker (laptop, Render). vercel: Vercel Queues (app/queue/vercel_jobs.py).
+    queue_backend: Literal["arq", "vercel"] = "arq"
     # Only the API needs it. Empty means every webhook is rejected (verify_signature refuses it).
     github_webhook_secret: SecretStr = SecretStr("")
     github_app_id: int | None = None
@@ -25,7 +29,10 @@ class Settings(BaseSettings):
     llm_daily_request_cap: int = 0
     llm_requests_per_minute: int = 4  # Gemini 3.8 Flash free tier allows 5 RPM
     llm_thinking_level: str = "low"  # minimal | low | high
-    llm_timeout_seconds: float = 90
+    llm_timeout_seconds: float = Field(45, gt=0)
+    # A review stops starting LLM calls after this. Capped so posting still ends before the
+    # subscriber's hard stop (app/queue/vercel_jobs.py) and Vercel's 300 s limit.
+    review_deadline_seconds: float = Field(225, gt=0, le=225)
 
     agent_max_steps: int = 8
     agent_max_tokens: int = 60_000
@@ -48,6 +55,17 @@ class Settings(BaseSettings):
     demo_examples_file: str = "../frontend/src/lib/demo.json"  # hosted: /app/demo.json
     webhook_max_body_bytes: int = 1_048_576  # 1 MiB; PR event payloads are far smaller
     delivery_ttl_seconds: int = 7 * 24 * 3600  # how long a delivery ID counts as seen
+
+    @model_validator(mode="after")
+    def _safe_on_vercel(self) -> "Settings":
+        """Fail closed on Vercel (it sets VERCEL=1): no arq worker runs there, and only
+        x-real-ip is set by Vercel; a client can send any cf-connecting-ip and dodge rate limits."""
+        if os.environ.get("VERCEL"):
+            if self.client_ip_header.lower() != "x-real-ip":
+                raise ValueError("on Vercel, set CLIENT_IP_HEADER=x-real-ip")
+            if self.queue_backend != "vercel":
+                raise ValueError("on Vercel, set QUEUE_BACKEND=vercel")
+        return self
 
     def github_app_key(self) -> str:
         """The App's private key: from the secret setting (hosting) or the key file (laptop)."""

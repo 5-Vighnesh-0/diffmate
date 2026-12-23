@@ -109,3 +109,19 @@ async def test_get_pr_files_follows_pagination():
         files = await get_pr_files(http, "t", "o/r", 7)
 
     assert [f.path for f in files] == ["late.py"]
+
+
+async def test_a_failed_download_error_does_not_carry_the_codeload_token(tmp_path):
+    # GitHub redirects the tarball to codeload with ?token=...; httpx puts the URL in the error.
+    def handler(request):
+        if request.url.host == "codeload.example":
+            return httpx.Response(404)
+        return httpx.Response(302, headers={"location": "https://codeload.example/x?token=SECRET"})
+
+    async with http_for(handler) as http:
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await checkout(http, "t", "o/r", "abc", tmp_path)
+
+    assert "token=" not in str(exc.value)
+    assert "SECRET" not in repr(exc.value)
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__

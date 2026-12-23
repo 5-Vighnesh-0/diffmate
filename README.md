@@ -2,7 +2,7 @@
 
 An AI reviewer for GitHub pull requests. It reads each change and leaves at most five inline comments, only where it finds a likely bug or security problem. It never changes your code, and it runs entirely on free tiers: $0.
 
-**Live:** [diffmate-kgzb.onrender.com](https://diffmate-kgzb.onrender.com) · **[Install the GitHub App](https://github.com/apps/diffmate-vighnesh/installations/new)** (public repositories only) · [![CI](https://github.com/5-Vighnesh-0/diffmate/actions/workflows/ci.yml/badge.svg)](https://github.com/5-Vighnesh-0/diffmate/actions/workflows/ci.yml)
+**Live:** coming soon on Vercel · **[Install the GitHub App](https://github.com/apps/diffmate-vighnesh/installations/new)** (public repositories only) · [![CI](https://github.com/5-Vighnesh-0/diffmate/actions/workflows/ci.yml/badge.svg)](https://github.com/5-Vighnesh-0/diffmate/actions/workflows/ci.yml)
 
 ## Results at a glance
 
@@ -25,8 +25,8 @@ When DiffMate comments, it has been right every time so far. It still misses som
 
 ```mermaid
 flowchart LR
-  GH[GitHub pull request] -->|signed webhook| API[FastAPI on Render]
-  API -->|one job per commit| Q[(Redis queue)]
+  GH[GitHub pull request] -->|signed webhook| API[FastAPI on Vercel]
+  API -->|one job per commit| Q[(Vercel Queues)]
   Q --> W[Review worker]
   W --> L[ruff and ESLint hints]
   W --> A[Agent: read-only tools, step and token caps]
@@ -87,8 +87,9 @@ What the numbers taught: the first run found 27% of bugs because the AI sometime
 
 - It still misses bugs: 40% of the held-out ones. Divide-by-zero mistakes are a consistent blind spot for the free model.
 - It runs on Gemini's free tier, where Google may use what it receives to improve its products, so it reviews public repositories only. Pull requests in private repositories are ignored.
-- One free daily AI limit (about 40 to 80 reviews a day; reviews that find nothing at first take a second look) is shared by everyone using this deployment.
-- The free server may restart at any time; people sign in again, and reviews and votes are kept.
+- One free daily AI limit (about 20 to 40 reviews a day; reviews that find nothing at first take a second look) is shared by everyone using this deployment.
+- Each review must finish within the free host's 5-minute limit. A very large pull request may get a partial review, and the dashboard says it stopped early.
+- The hosted version gives the AI no ESLint hints for TypeScript (no Node.js on the free host); ruff hints for Python are expected to run (checked on the preview).
 
 ## Run it yourself
 
@@ -106,11 +107,11 @@ make bench       # benchmark, tuning set (needs a free Gemini API key in .env)
 make injection   # live prompt-injection suite
 ```
 
-Hosting for $0 with no card: Render, Neon and UptimeRobot.
+Hosting for $0 with no card: Vercel Hobby, Upstash Redis and Neon. `docker compose` and Render (`render.yaml`) still work with the arq queue.
 
 ## Tech stack
 
-Python 3.12, FastAPI, SQLAlchemy 2 with Alembic, arq on Redis, Postgres, Gemini (`google-genai`), TypeScript, React 19, Vite, Motion, Vitest, Docker, GitHub Actions. Hosted on Render (free) with Neon Postgres (free).
+Python 3.12, FastAPI, SQLAlchemy 2 with Alembic, arq on Redis or Vercel Queues, Postgres, Gemini (`google-genai`), TypeScript, React 19, Vite, Motion, Vitest, Docker, GitHub Actions. Hosted on Vercel Hobby (free) with Upstash Redis and Neon Postgres (free).
 
 ## Contributing
 

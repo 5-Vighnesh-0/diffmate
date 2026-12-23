@@ -1,5 +1,7 @@
 import asyncio
+import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -35,6 +37,13 @@ class Budget:
     tokens_in: int = 0
     tokens_out: int = 0
     last_tokens_in: int = 0
+    # Optional wall-clock limit (a time.monotonic() value); None = no limit (benchmark).
+    deadline: float | None = None
+    llm_timeout: float = 0  # the longest one LLM call can take
+    clock: Callable[[], float] = time.monotonic
+
+    def seconds_left(self) -> float:
+        return math.inf if self.deadline is None else self.deadline - self.clock()
 
     @property
     def tokens(self) -> int:
